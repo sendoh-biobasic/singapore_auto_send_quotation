@@ -231,7 +231,7 @@ class BillingEmailAutomatorApp:
                 f"processing.\n\n"
                 f"Thank you.\n\n"
                 f"Best regards,\n"
-                f"{sales} Bio Basic Asia Pacific"
+                "Bio Basic Asia Pacific"
             )
         else:
             # Prepaid 模板：暂留 [Currency] [Amount] 占位符（后续可直接扩展 PDF 读取逻辑）
@@ -246,7 +246,7 @@ class BillingEmailAutomatorApp:
                 f"revise the quotation.\n\n"
                 f"Thank you.\n\n"
                 f"Best regards,\n"
-                f"{sales} Bio Basic Asia Pacific"
+                "Bio Basic Asia Pacific"
             )
         return subject, body
 
