@@ -23,7 +23,6 @@ class BillingEmailAutomatorApp:
         self.summary_path = tk.StringVar()
         self.db_path = tk.StringVar()
         self.qt_folder = tk.StringVar()
-        self.selected_sheet = tk.StringVar()
         self.account_type = tk.StringVar(value="Monthly")
         self.send_mode = tk.StringVar(value="draft")  # draft: 保存到Outlook草稿箱; send: 直接发送
 
@@ -53,10 +52,6 @@ class BillingEmailAutomatorApp:
         # 参数选择区
         opt_frame = ttk.LabelFrame(self.root, text="2. Matching Parameters & Sending Mode", padding=10)
         opt_frame.pack(fill="x", padx=10, pady=6)
-
-        ttk.Label(opt_frame, text="Summary Sheet:").pack(side="left", padx=(0, 5))
-        self.sheet_combo = ttk.Combobox(opt_frame, textvariable=self.selected_sheet, state="readonly", width=18)
-        self.sheet_combo.pack(side="left", padx=(0, 20))
 
         ttk.Label(opt_frame, text="Account Type:").pack(side="left", padx=(0, 5))
         ttk.Radiobutton(opt_frame, text="Monthly (Col A)", variable=self.account_type, value="Monthly").pack(side="left", padx=5)
@@ -115,15 +110,7 @@ class BillingEmailAutomatorApp:
         if not path:
             return
         self.summary_path.set(path)
-        try:
-            xls = pd.ExcelFile(path)
-            sheets = xls.sheet_names
-            self.sheet_combo["values"] = sheets
-            if sheets:
-                self.selected_sheet.set(sheets[0])
-            self.log(f"[Summary Loaded] {os.path.basename(path)} ({len(sheets)} sheets found).")
-        except Exception as e:
-            messagebox.showerror("Load Failed", f"Failed to read Summary Excel:\n{e}")
+        self.log(f"[Summary Loaded] {os.path.basename(path)} (Reading from 'Progress' sheet).")
 
     def load_db_excel(self):
         path = filedialog.askopenfilename(filetypes=[("Excel files", "*.xlsx *.xls")])
@@ -151,11 +138,11 @@ class BillingEmailAutomatorApp:
 
     def scan_quotations(self, folder):
         """
-        扫描文件夹内所有 QTxxx-xxxx* 文件
-        返回字典: {'035': [{'qt_num': 'QT035-2611', 'yymm': '2611', 'path': '...'}]}
+        扫描文件夹内所有 QTxxx(x)-xxxx* 文件（支持 3 位或 4 位编号，如 QT035-2611 或 QT1028-2611）
+        返回字典: {'035': [...], '1028': [...]}
         """
         qt_map = {}
-        pattern = re.compile(r"^(QT(\d{3})-(\d{4}))", re.IGNORECASE)
+        pattern = re.compile(r"^(QT(\d{3,4})-(\d{4}))", re.IGNORECASE)
         for fname in os.listdir(folder):
             fpath = os.path.join(folder, fname)
             if not os.path.isfile(fpath):
@@ -163,8 +150,8 @@ class BillingEmailAutomatorApp:
             stem, _ = os.path.splitext(fname)
             m = pattern.match(stem.strip())
             if m:
-                qt_num = m.group(1).upper()   # 例如 QT035-2611
-                digits = m.group(2)           # 例如 035
+                qt_num = m.group(1).upper()   # 例如 QT035-2611 或 QT1028-2611
+                digits = m.group(2)           # 例如 035 或 1028
                 yymm = m.group(3)             # 例如 2611
                 qt_map.setdefault(digits, []).append({
                     "qt_num": qt_num,
@@ -198,20 +185,54 @@ class BillingEmailAutomatorApp:
 
     def extract_summary_bbaps(self, summary_path, sheet_name, acc_type):
         """
-        从 Summary 表指定 sheet 提取 BBAP 编号:
-        Monthly -> A列 (index 0)
-        Prepaid -> D列 (index 3)
+        直接从 'Progress' sheet 提取 BBAP 编号（支持两行合并单元格）：
+        Monthly -> A列 (col 1)
+        Prepaid -> M列 (col 13)
         """
-        df = pd.read_excel(summary_path, sheet_name=sheet_name, header=None)
-        col_idx = 0 if acc_type == "Monthly" else 3
+        import openpyxl
+
+        wb = openpyxl.load_workbook(summary_path, data_only=True)
+        target_sheet = None
+        for name in wb.sheetnames:
+            if name.strip().lower() == "progress":
+                target_sheet = name
+                break
+        if not target_sheet:
+            raise ValueError("Sheet 'Progress' not found in Summary Excel.")
+
+        ws = wb[target_sheet]
+        col_idx = 1 if acc_type == "Monthly" else 13
+
+        # 建立合并单元格映射，确保两行合并成一行时也能正确取到值
+        merged_value_map = {}
+        for merged_range in ws.merged_cells.ranges:
+            val = ws.cell(merged_range.min_row, merged_range.min_col).value
+            if val is not None:
+                for r in range(merged_range.min_row, merged_range.max_row + 1):
+                    for c in range(merged_range.min_col, merged_range.max_col + 1):
+                        merged_value_map[(r, c)] = val
+
         bbap_list = []
-        for _, row in df.iterrows():
-            if len(row) <= col_idx:
-                continue
-            val = str(row.iloc[col_idx]).strip().upper() if pd.notna(row.iloc[col_idx]) else ""
-            # 匹配标准 BBAP-XXX（提取前3位数字用于和 QTxxx 对比）
-            m = re.match(r"^BBAP-(\d{3})([A-Z0-9]*)$", val)
+        seen_cells = set()
+        for r in range(1, ws.max_row + 1):
+            cell_val = ws.cell(r, col_idx).value
+            if cell_val is None:
+                cell_val = merged_value_map.get((r, col_idx))
+            val = str(cell_val).strip().upper() if cell_val is not None else ""
+            m = re.match(r"^BBAP-(\d{3,4})([A-Z0-9]*)$", val)
             if m:
+                # 若属于合并区域，只记录一次该合并区域左上角起始行
+                anchor_key = (r, col_idx)
+                for merged_range in ws.merged_cells.ranges:
+                    if (
+                        merged_range.min_row <= r <= merged_range.max_row
+                        and merged_range.min_col <= col_idx <= merged_range.max_col
+                    ):
+                        anchor_key = (merged_range.min_row, merged_range.min_col)
+                        break
+                if anchor_key in seen_cells:
+                    continue
+                seen_cells.add(anchor_key)
                 bbap_list.append({
                     "bbap": val,
                     "digits": m.group(1),
@@ -255,11 +276,8 @@ class BillingEmailAutomatorApp:
             messagebox.showwarning("Missing Configuration", "Please select the Summary Excel, Customer Database Excel, and Quotation Folder first!")
             return
 
-        sheet = self.selected_sheet.get()
+        sheet = "Progress"
         acc_type = self.account_type.get()
-        if not sheet:
-            messagebox.showwarning("Missing Parameter", "Please select a Summary Sheet!")
-            return
 
         # 清空表格
         for item in self.tree.get_children():
