@@ -23,6 +23,7 @@ class BillingEmailAutomatorApp:
         self.summary_path = tk.StringVar()
         self.db_path = tk.StringVar()
         self.qt_folder = tk.StringVar()
+        self.usage_folder = tk.StringVar()
         self.account_type = tk.StringVar(value="Monthly")
         self.send_mode = tk.StringVar(value="draft")  # draft: 保存到Outlook草稿箱; send: 直接发送
 
@@ -49,6 +50,11 @@ class BillingEmailAutomatorApp:
         ttk.Entry(file_frame, textvariable=self.qt_folder, width=75).grid(row=2, column=1, padx=5, pady=3)
         ttk.Button(file_frame, text="Select Folder...", command=self.select_qt_folder).grid(row=2, column=2, pady=3)
 
+        # Usage Excel 文件夹
+        ttk.Label(file_frame, text="Usage Folder:").grid(row=3, column=0, sticky="w", pady=3)
+        ttk.Entry(file_frame, textvariable=self.usage_folder, width=75).grid(row=3, column=1, padx=5, pady=3)
+        ttk.Button(file_frame, text="Select Folder...", command=self.select_usage_folder).grid(row=3, column=2, pady=3)
+
         # 参数选择区
         opt_frame = ttk.LabelFrame(self.root, text="2. Matching Parameters & Sending Mode", padding=10)
         opt_frame.pack(fill="x", padx=10, pady=6)
@@ -67,7 +73,7 @@ class BillingEmailAutomatorApp:
         table_frame = ttk.LabelFrame(self.root, text="3. Matching Results Preview (Double-click a row to preview email body)", padding=10)
         table_frame.pack(fill="both", expand=True, padx=10, pady=6)
 
-        columns = ("bbap", "qt_num", "month_year", "contact", "email", "sales", "attachment", "status")
+        columns = ("bbap", "qt_num", "month_year", "contact", "email", "sales", "attachment", "usage_attachment", "status")
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", height=12)
         headers = {
             "bbap": ("BBAP ID", 95),
@@ -76,7 +82,8 @@ class BillingEmailAutomatorApp:
             "contact": ("Contact Person", 150),
             "email": ("Email", 200),
             "sales": ("Sales", 90),
-            "attachment": ("Attachment", 160),
+            "attachment": ("QT Attachment", 160),
+            "usage_attachment": ("Usage Attachment", 180),
             "status": ("Status", 120),
         }
         for col, (text, width) in headers.items():
@@ -150,8 +157,8 @@ class BillingEmailAutomatorApp:
             stem, _ = os.path.splitext(fname)
             m = pattern.match(stem.strip())
             if m:
-                qt_num = m.group(1).upper()   # 例如 QT035-2611 或 QT1028-2611
-                digits = m.group(2)           # 例如 035 或 1028
+                qt_num = m.group(1).upper()   # 例如 QT035-2611
+                digits = m.group(2)           # 例如 035
                 yymm = m.group(3)             # 例如 2611
                 qt_map.setdefault(digits, []).append({
                     "qt_num": qt_num,
@@ -160,6 +167,39 @@ class BillingEmailAutomatorApp:
                     "path": fpath,
                 })
         return qt_map
+
+    def select_usage_folder(self):
+        folder = filedialog.askdirectory()
+        if folder:
+            self.usage_folder.set(folder)
+            self.log(f"[Usage Folder Selected] {folder}")
+
+    def scan_usage_files(self, folder):
+        """
+        扫描 Usage 文件夹内所有包含 BBAP-xxx / BBAP-xxxx / BBAP-xxxA 的 Excel 文件
+        例如: 'November 2026 BBAP-055 Usage.xlsx' -> key 'BBAP-055'，'November 2026 BBAP-679A Usage.xlsx' -> key 'BBAP-679A'
+        返回字典: {'BBAP-055': [{'bbap': 'BBAP-055', 'filename': '...', 'path': '...'}]}
+        """
+        usage_map = {}
+        if not folder or not os.path.isdir(folder):
+            return usage_map
+        pattern = re.compile(r"\b(BBAP-\d{3,4}[A-Z0-9]*)\b", re.IGNORECASE)
+        for fname in os.listdir(folder):
+            fpath = os.path.join(folder, fname)
+            if not os.path.isfile(fpath):
+                continue
+            _, ext = os.path.splitext(fname)
+            if ext.lower() not in (".xlsx", ".xls", ".xlsm"):
+                continue
+            m = pattern.search(fname)
+            if m:
+                bbap_key = m.group(1).upper()
+                usage_map.setdefault(bbap_key, []).append({
+                    "bbap": bbap_key,
+                    "filename": fname,
+                    "path": fpath,
+                })
+        return usage_map
 
     def load_database_map(self, db_path, sheet_name):
         """
@@ -272,8 +312,8 @@ class BillingEmailAutomatorApp:
         return subject, body
 
     def process_matching(self):
-        if not self.summary_path.get() or not self.db_path.get() or not self.qt_folder.get():
-            messagebox.showwarning("Missing Configuration", "Please select the Summary Excel, Customer Database Excel, and Quotation Folder first!")
+        if not self.summary_path.get() or not self.db_path.get() or not self.qt_folder.get() or not self.usage_folder.get():
+            messagebox.showwarning("Missing Configuration", "Please select the Summary Excel, Customer Database Excel, Quotation Folder, and Usage Folder first!")
             return
 
         sheet = "Progress"
@@ -288,6 +328,7 @@ class BillingEmailAutomatorApp:
             bbap_items = self.extract_summary_bbaps(self.summary_path.get(), sheet, acc_type)
             db_map = self.load_database_map(self.db_path.get(), acc_type)
             qt_map = self.scan_quotations(self.qt_folder.get())
+            usage_map = self.scan_usage_files(self.usage_folder.get())
 
             self.log(f"--- Matching Started [{sheet} | {acc_type}]: {len(bbap_items)} records found ---")
 
@@ -298,6 +339,12 @@ class BillingEmailAutomatorApp:
 
                 db_info = db_map.get(bbap)
                 qt_list = qt_map.get(digits, [])
+                usage_list = usage_map.get(bbap, [])
+
+                # 若匹配到多个 Usage 文件，默认取按文件名降序最新的一个
+                usage_info = sorted(usage_list, key=lambda x: x["filename"], reverse=True)[0] if usage_list else None
+                usage_name = usage_info["filename"] if usage_info else "-"
+                usage_path = usage_info["path"] if usage_info else ""
 
                 if not db_info:
                     status = "No DB Match"
@@ -334,13 +381,15 @@ class BillingEmailAutomatorApp:
                     "sales": sales,
                     "attachment": att_name,
                     "attachment_path": att_path,
+                    "usage_attachment": usage_name,
+                    "usage_attachment_path": usage_path,
                     "status": status,
                     "subject": subject,
                     "body": body,
                 }
                 self.matched_records.append(record)
                 self.tree.insert("", "end", values=(
-                    bbap, qt_num, month_year, contact, email, sales, att_name, status
+                    bbap, qt_num, month_year, contact, email, sales, att_name, usage_name, status
                 ))
 
             self.log(f"Matching Complete: {ready_count} of {len(bbap_items)} records are ready to process.")
@@ -364,10 +413,12 @@ class BillingEmailAutomatorApp:
         win.title(f"Email Preview - {rec['bbap']} ({rec['qt_num']})")
         win.geometry("680x460")
 
+        usage_display = rec["usage_attachment_path"] if rec.get("usage_attachment_path") else "None"
         info_text = (
             f"To: {rec['email']}\n"
             f"Subject: {rec['subject']}\n"
-            f"Attachment: {rec['attachment_path']}"
+            f"QT Attachment: {rec['attachment_path']}\n"
+            f"Usage Attachment: {usage_display}"
         )
         ttk.Label(win, text=info_text, justify="left", padding=10).pack(fill="x")
         txt = scrolledtext.ScrolledText(win, wrap="word", font=("Arial", 10))
@@ -406,13 +457,16 @@ class BillingEmailAutomatorApp:
                 mail.Body = rec["body"]
                 if rec["attachment_path"] and os.path.exists(rec["attachment_path"]):
                     mail.Attachments.Add(rec["attachment_path"])
+                if rec.get("usage_attachment_path") and os.path.exists(rec["usage_attachment_path"]):
+                    mail.Attachments.Add(rec["usage_attachment_path"])
 
+                att_summary = f"{rec['attachment']}" + (f", {rec['usage_attachment']}" if rec.get("usage_attachment") and rec["usage_attachment"] != "-" else "")
                 if mode == "send":
                     mail.Send()
-                    self.log(f"[Sent] {rec['bbap']} -> {to_addr} | Attachment: {rec['attachment']}")
+                    self.log(f"[Sent] {rec['bbap']} -> {to_addr} | Attachments: {att_summary}")
                 else:
                     mail.Save()
-                    self.log(f"[Saved to Drafts] {rec['bbap']} -> {to_addr} | Attachment: {rec['attachment']}")
+                    self.log(f"[Saved to Drafts] {rec['bbap']} -> {to_addr} | Attachments: {att_summary}")
                 success_cnt += 1
             except Exception as e:
                 self.log(f"[Failed] {rec['bbap']} ({rec['email']}): {e}")
