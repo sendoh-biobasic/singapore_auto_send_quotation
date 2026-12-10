@@ -1,10 +1,10 @@
 import os
 import re
-import glob
 import calendar
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 import pandas as pd
+import openpyxl
 
 # 尝试导入 win32com 用于 Outlook 自动发信（支持直接发送或静默保存到草稿箱）
 try:
@@ -17,13 +17,14 @@ except ImportError:
 class BillingEmailAutomatorApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Monthly & Prepaid Email Automator")
-        self.root.geometry("1120x760")
+        self.root.title("Monthly & Blanket/Prepaid Email Automator")
+        self.root.geometry("1220x780")
 
         self.summary_path = tk.StringVar()
         self.db_path = tk.StringVar()
         self.qt_folder = tk.StringVar()
         self.usage_folder = tk.StringVar()
+        self.selected_sheet = tk.StringVar()
         self.account_type = tk.StringVar(value="Monthly")
         self.send_mode = tk.StringVar(value="draft")  # draft: 保存到Outlook草稿箱; send: 直接发送
 
@@ -37,35 +38,40 @@ class BillingEmailAutomatorApp:
 
         # Summary Excel
         ttk.Label(file_frame, text="Account Summary Excel:").grid(row=0, column=0, sticky="w", pady=3)
-        ttk.Entry(file_frame, textvariable=self.summary_path, width=75).grid(row=0, column=1, padx=5, pady=3)
+        ttk.Entry(file_frame, textvariable=self.summary_path, width=82).grid(row=0, column=1, padx=5, pady=3)
         ttk.Button(file_frame, text="Browse...", command=self.load_summary_excel).grid(row=0, column=2, pady=3)
 
         # Database Excel
         ttk.Label(file_frame, text="Customer Database Excel:").grid(row=1, column=0, sticky="w", pady=3)
-        ttk.Entry(file_frame, textvariable=self.db_path, width=75).grid(row=1, column=1, padx=5, pady=3)
+        ttk.Entry(file_frame, textvariable=self.db_path, width=82).grid(row=1, column=1, padx=5, pady=3)
         ttk.Button(file_frame, text="Browse...", command=self.load_db_excel).grid(row=1, column=2, pady=3)
 
-        # Quotation 文件夹
+        # Quotation 文件夹（Blanket 与 Prepaid 共用同一文件夹）
         ttk.Label(file_frame, text="Quotation Folder:").grid(row=2, column=0, sticky="w", pady=3)
-        ttk.Entry(file_frame, textvariable=self.qt_folder, width=75).grid(row=2, column=1, padx=5, pady=3)
+        ttk.Entry(file_frame, textvariable=self.qt_folder, width=82).grid(row=2, column=1, padx=5, pady=3)
         ttk.Button(file_frame, text="Select Folder...", command=self.select_qt_folder).grid(row=2, column=2, pady=3)
 
         # Usage Excel 文件夹
         ttk.Label(file_frame, text="Usage Folder:").grid(row=3, column=0, sticky="w", pady=3)
-        ttk.Entry(file_frame, textvariable=self.usage_folder, width=75).grid(row=3, column=1, padx=5, pady=3)
+        ttk.Entry(file_frame, textvariable=self.usage_folder, width=82).grid(row=3, column=1, padx=5, pady=3)
         ttk.Button(file_frame, text="Select Folder...", command=self.select_usage_folder).grid(row=3, column=2, pady=3)
 
         # 参数选择区
         opt_frame = ttk.LabelFrame(self.root, text="2. Matching Parameters & Sending Mode", padding=10)
         opt_frame.pack(fill="x", padx=10, pady=6)
 
+        ttk.Label(opt_frame, text="Summary Sheet:").pack(side="left", padx=(0, 5))
+        self.sheet_combo = ttk.Combobox(opt_frame, textvariable=self.selected_sheet, state="readonly", width=16)
+        self.sheet_combo.pack(side="left", padx=(0, 18))
+
         ttk.Label(opt_frame, text="Account Type:").pack(side="left", padx=(0, 5))
-        ttk.Radiobutton(opt_frame, text="Monthly (Col A)", variable=self.account_type, value="Monthly").pack(side="left", padx=5)
-        ttk.Radiobutton(opt_frame, text="Prepaid (Col D)", variable=self.account_type, value="Prepaid").pack(side="left", padx=(5, 20))
+        ttk.Radiobutton(opt_frame, text="Monthly (Col A)", variable=self.account_type, value="Monthly").pack(side="left", padx=4)
+        ttk.Radiobutton(opt_frame, text="Blanket (Col G)", variable=self.account_type, value="Blanket").pack(side="left", padx=4)
+        ttk.Radiobutton(opt_frame, text="Prepaid (Col M)", variable=self.account_type, value="Prepaid").pack(side="left", padx=(4, 18))
 
         ttk.Label(opt_frame, text="Outlook Mode:").pack(side="left", padx=(0, 5))
-        ttk.Radiobutton(opt_frame, text="Save to Drafts", variable=self.send_mode, value="draft").pack(side="left", padx=5)
-        ttk.Radiobutton(opt_frame, text="Send Directly", variable=self.send_mode, value="send").pack(side="left", padx=(5, 15))
+        ttk.Radiobutton(opt_frame, text="Save to Drafts", variable=self.send_mode, value="draft").pack(side="left", padx=4)
+        ttk.Radiobutton(opt_frame, text="Send Directly", variable=self.send_mode, value="send").pack(side="left", padx=(4, 15))
 
         ttk.Button(opt_frame, text="Scan & Match", command=self.process_matching).pack(side="right", padx=5)
 
@@ -77,14 +83,14 @@ class BillingEmailAutomatorApp:
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", height=12)
         headers = {
             "bbap": ("BBAP ID", 95),
-            "qt_num": ("Quotation No.", 110),
-            "month_year": ("Month Year", 115),
+            "qt_num": ("Quotation No.", 135),
+            "month_year": ("Month Year", 125),
             "contact": ("Contact Person", 150),
             "email": ("Email", 200),
-            "sales": ("Sales", 90),
-            "attachment": ("QT Attachment", 160),
+            "sales": ("Sales", 85),
+            "attachment": ("QT Attachments", 200),
             "usage_attachment": ("Usage Attachment", 180),
-            "status": ("Status", 120),
+            "status": ("Status", 115),
         }
         for col, (text, width) in headers.items():
             self.tree.heading(col, text=text)
@@ -116,14 +122,27 @@ class BillingEmailAutomatorApp:
         path = filedialog.askopenfilename(filetypes=[("Excel files", "*.xlsx *.xls")])
         if not path:
             return
-        self.summary_path.set(path)
-        self.log(f"[Summary Loaded] {os.path.basename(path)} (Reading from 'Progress' sheet).")
+        try:
+            xls = pd.ExcelFile(path)
+            sheets = xls.sheet_names
+            self.summary_path.set(path)
+            self.sheet_combo["values"] = sheets
+            if sheets:
+                self.selected_sheet.set(sheets[0])
+            self.log(f"[Summary Loaded] {os.path.basename(path)} ({len(sheets)} sheets found: {', '.join(sheets)}).")
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to read Summary Excel:\n{e}")
 
     def load_db_excel(self):
         path = filedialog.askopenfilename(filetypes=[("Excel files", "*.xlsx *.xls")])
-        if path:
+        if not path:
+            return
+        try:
+            xls = pd.ExcelFile(path)
             self.db_path.set(path)
-            self.log(f"[Database Loaded] {os.path.basename(path)}")
+            self.log(f"[Database Loaded] {os.path.basename(path)} (Sheets: {', '.join(xls.sheet_names)}).")
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to read Customer Database Excel:\n{e}")
 
     def select_qt_folder(self):
         folder = filedialog.askdirectory()
@@ -145,11 +164,14 @@ class BillingEmailAutomatorApp:
 
     def scan_quotations(self, folder):
         """
-        扫描文件夹内所有 QTxxx(x)-xxxx* 文件（支持 3 位或 4 位编号，如 QT035-2611 或 QT1028-2611）
-        返回字典: {'035': [...], '1028': [...]}
+        扫描文件夹内所有包含 [可选字母前缀]QT<3~4位数字>-<4位YYMM> 的报价文件，
+        忽略 QT 前的英文字母（如 OQT411-2611.pdf、SQT411-2611.pdf、QT509-2612_v2.pdf），
+        按数字编号（如 '411'）归类收集所有匹配文件。
         """
         qt_map = {}
-        pattern = re.compile(r"^(QT(\d{3,4})-(\d{4}))", re.IGNORECASE)
+        if not folder or not os.path.isdir(folder):
+            return qt_map
+        pattern = re.compile(r"^([A-Z]*QT(\d{3,4})-(\d{4}))", re.IGNORECASE)
         for fname in os.listdir(folder):
             fpath = os.path.join(folder, fname)
             if not os.path.isfile(fpath):
@@ -157,15 +179,18 @@ class BillingEmailAutomatorApp:
             stem, _ = os.path.splitext(fname)
             m = pattern.match(stem.strip())
             if m:
-                qt_num = m.group(1).upper()   # 例如 QT035-2611
-                digits = m.group(2)           # 例如 035
-                yymm = m.group(3)             # 例如 2611
+                qt_num = m.group(1).upper()
+                digits = m.group(2)
+                yymm = m.group(3)
                 qt_map.setdefault(digits, []).append({
                     "qt_num": qt_num,
+                    "digits": digits,
                     "yymm": yymm,
                     "filename": fname,
                     "path": fpath,
                 })
+        for digits in qt_map:
+            qt_map[digits].sort(key=lambda x: x["filename"])
         return qt_map
 
     def select_usage_folder(self):
@@ -177,8 +202,8 @@ class BillingEmailAutomatorApp:
     def scan_usage_files(self, folder):
         """
         扫描 Usage 文件夹内所有包含 BBAP-xxx / BBAP-xxxx / BBAP-xxxA 的 Excel 文件
-        例如: 'November 2026 BBAP-055 Usage.xlsx' -> key 'BBAP-055'，'November 2026 BBAP-679A Usage.xlsx' -> key 'BBAP-679A'
-        返回字典: {'BBAP-055': [{'bbap': 'BBAP-055', 'filename': '...', 'path': '...'}]}
+        例如: 'November 2026 BBAP-055 Usage.xlsx' -> key 'BBAP-055'
+              'November 2026 BBAP-679A Usage.xlsx' -> key 'BBAP-679A'
         """
         usage_map = {}
         if not folder or not os.path.isdir(folder):
@@ -201,12 +226,23 @@ class BillingEmailAutomatorApp:
                 })
         return usage_map
 
-    def load_database_map(self, db_path, sheet_name):
+    def load_database_map(self, db_path, acc_type):
         """
-        读取数据库指定 sheet (Monthly 或 Prepaid)
+        读取 Customer Database Excel 对应 account_type 的 sheet（Monthly / Blanket / Prepaid）
         A列(0): BBAP, B列(1): Contact Person, E列(4): Email, F列(5): Sales
         """
-        df = pd.read_excel(db_path, sheet_name=sheet_name, header=None)
+        xl = pd.ExcelFile(db_path)
+        sheet_names_lower = {s.strip().lower(): s for s in xl.sheet_names}
+        target_key = acc_type.strip().lower()
+
+        if target_key not in sheet_names_lower:
+            raise ValueError(
+                f"Sheet '{acc_type}' not found in Customer Database Excel. "
+                f"Available sheets: {', '.join(xl.sheet_names)}"
+            )
+
+        target_sheet = sheet_names_lower[target_key]
+        df = pd.read_excel(xl, sheet_name=target_sheet, header=None)
         db_map = {}
         for _, row in df.iterrows():
             bbap_val = str(row.iloc[0]).strip().upper() if pd.notna(row.iloc[0]) else ""
@@ -214,36 +250,33 @@ class BillingEmailAutomatorApp:
                 contact = str(row.iloc[1]).strip() if len(row) > 1 and pd.notna(row.iloc[1]) else ""
                 email = str(row.iloc[4]).strip() if len(row) > 4 and pd.notna(row.iloc[4]) else ""
                 sales = str(row.iloc[5]).strip() if len(row) > 5 and pd.notna(row.iloc[5]) else ""
-                # 处理 Contact Person 多行换行（如 Prepaid 表中的多联系人）
                 contact_clean = " / ".join([line.strip() for line in contact.splitlines() if line.strip()])
                 db_map[bbap_val] = {
                     "contact": contact_clean,
                     "email": email,
                     "sales": sales,
                 }
-        return db_map
+        return db_map, target_sheet
 
     def extract_summary_bbaps(self, summary_path, sheet_name, acc_type):
         """
-        直接从 'Progress' sheet 提取 BBAP 编号（支持两行合并单元格）：
-        Monthly -> A列 (col 1)
-        Prepaid -> M列 (col 13)
+        从 Summary Excel 指定月份 sheet 提取 BBAP 编号（自动兼容合并单元格与未合并单元格）：
+        - Monthly -> A列 (col 1)
+        - Blanket -> G列 (col 7)
+        - Prepaid -> M列 (col 13)
         """
-        import openpyxl
-
         wb = openpyxl.load_workbook(summary_path, data_only=True)
-        target_sheet = None
-        for name in wb.sheetnames:
-            if name.strip().lower() == "progress":
-                target_sheet = name
-                break
-        if not target_sheet:
-            raise ValueError("Sheet 'Progress' not found in Summary Excel.")
+        if sheet_name not in wb.sheetnames:
+            raise ValueError(f"Sheet '{sheet_name}' not found in Summary Excel.")
 
-        ws = wb[target_sheet]
-        col_idx = 1 if acc_type == "Monthly" else 13
+        ws = wb[sheet_name]
+        col_map = {
+            "Monthly": 1,
+            "Blanket": 7,
+            "Prepaid": 13,
+        }
+        col_idx = col_map[acc_type]
 
-        # 建立合并单元格映射，确保两行合并成一行时也能正确取到值
         merged_value_map = {}
         for merged_range in ws.merged_cells.ranges:
             val = ws.cell(merged_range.min_row, merged_range.min_col).value
@@ -261,7 +294,6 @@ class BillingEmailAutomatorApp:
             val = str(cell_val).strip().upper() if cell_val is not None else ""
             m = re.match(r"^BBAP-(\d{3,4})([A-Z0-9]*)$", val)
             if m:
-                # 若属于合并区域，只记录一次该合并区域左上角起始行
                 anchor_key = (r, col_idx)
                 for merged_range in ws.merged_cells.ranges:
                     if (
@@ -279,8 +311,8 @@ class BillingEmailAutomatorApp:
                 })
         return bbap_list
 
-    def build_email_content(self, acc_type, contact, sales, qt_num, month_year):
-        """根据模板生成邮件 Subject 和 Body"""
+    def build_email_content(self, acc_type, contact, qt_num, month_year):
+        """根据更新后的 V2 模板生成邮件 Subject 和 Body"""
         if acc_type == "Monthly":
             subject = f"Sequencing and Oligo Usage Quotation for {month_year}"
             body = (
@@ -292,31 +324,38 @@ class BillingEmailAutomatorApp:
                 f"processing.\n\n"
                 f"Thank you.\n\n"
                 f"Best regards,\n"
-                "Bio Basic Asia Pacific"
+                f"Bio Basic Asia Pacific"
             )
         else:
-            # Prepaid 模板：暂留 [Currency] [Amount] 占位符（后续可直接扩展 PDF 读取逻辑）
-            subject = f"Prepaid Account Top-Up Quotation {qt_num}"
+            # Prepaid OR Blanket top-up
+            subject = f"Account Top-Up Quotation {qt_num}"
             body = (
                 f"Dear {contact},\n\n"
-                f"Please find attached quotation {qt_num} for a prepaid account top-up of "
-                f"[Currency] [Amount], together with your account summary.\n\n"
+                f"Please find attached quotation {qt_num} for account top-up, "
+                f"together with your account summary sequencing and oligo usage for {month_year}.\n\n"
                 f"Kindly raise a Purchase Order (PO) against the quotation and send us a copy for "
                 f"processing.\n\n"
                 f"If you require a different top-up amount, please reply with your preferred amount so we can "
                 f"revise the quotation.\n\n"
                 f"Thank you.\n\n"
                 f"Best regards,\n"
-                "Bio Basic Asia Pacific"
+                f"Bio Basic Asia Pacific"
             )
         return subject, body
 
     def process_matching(self):
-        if not self.summary_path.get() or not self.db_path.get() or not self.qt_folder.get() or not self.usage_folder.get():
-            messagebox.showwarning("Missing Configuration", "Please select the Summary Excel, Customer Database Excel, Quotation Folder, and Usage Folder first!")
+        if not self.summary_path.get() or not self.db_path.get() or not self.qt_folder.get():
+            messagebox.showwarning(
+                "Missing Configuration",
+                "Please select the Summary Excel, Customer Database Excel, and Quotation Folder first!"
+            )
             return
 
-        sheet = "Progress"
+        sheet = self.selected_sheet.get()
+        if not sheet:
+            messagebox.showwarning("Missing Parameter", "Please select a Summary Sheet!")
+            return
+
         acc_type = self.account_type.get()
 
         # 清空表格
@@ -326,11 +365,14 @@ class BillingEmailAutomatorApp:
 
         try:
             bbap_items = self.extract_summary_bbaps(self.summary_path.get(), sheet, acc_type)
-            db_map = self.load_database_map(self.db_path.get(), acc_type)
+            db_map, db_sheet_used = self.load_database_map(self.db_path.get(), acc_type)
             qt_map = self.scan_quotations(self.qt_folder.get())
-            usage_map = self.scan_usage_files(self.usage_folder.get())
+            usage_map = self.scan_usage_files(self.usage_folder.get()) if self.usage_folder.get() else {}
 
-            self.log(f"--- Matching Started [{sheet} | {acc_type}]: {len(bbap_items)} records found ---")
+            self.log(
+                f"--- Matching Started [Summary: {sheet} | DB: {db_sheet_used} | Type: {acc_type}]: "
+                f"{len(bbap_items)} records found ---"
+            )
 
             ready_count = 0
             for item in bbap_items:
@@ -341,7 +383,6 @@ class BillingEmailAutomatorApp:
                 qt_list = qt_map.get(digits, [])
                 usage_list = usage_map.get(bbap, [])
 
-                # 若匹配到多个 Usage 文件，默认取按文件名降序最新的一个
                 usage_info = sorted(usage_list, key=lambda x: x["filename"], reverse=True)[0] if usage_list else None
                 usage_name = usage_info["filename"] if usage_info else "-"
                 usage_path = usage_info["path"] if usage_info else ""
@@ -360,16 +401,23 @@ class BillingEmailAutomatorApp:
                     else:
                         status = "Ready"
 
-                # 若匹配到多个QT文件，默认取排序最新的一个（按文件名降序）
-                qt_info = sorted(qt_list, key=lambda x: x["qt_num"], reverse=True)[0] if qt_list else None
-                qt_num = qt_info["qt_num"] if qt_info else "-"
-                month_year = self.parse_yymm(qt_info["yymm"]) if (qt_info and acc_type == "Monthly") else ("N/A (Prepaid)" if acc_type == "Prepaid" else "-")
-                att_name = qt_info["filename"] if qt_info else "-"
-                att_path = qt_info["path"] if qt_info else ""
+                # 收集该数字编号下所有匹配的 Quotation 文件（如 OQT411-2611.pdf 与 SQT411-2611.pdf）
+                qt_nums_list = []
+                for q in qt_list:
+                    if q["qt_num"] not in qt_nums_list:
+                        qt_nums_list.append(q["qt_num"])
+                qt_num = " / ".join(qt_nums_list) if qt_nums_list else "-"
+
+                first_qt = qt_list[0] if qt_list else None
+                month_year = self.parse_yymm(first_qt["yymm"]) if first_qt else "-"
+
+                att_names = [q["filename"] for q in qt_list]
+                att_paths = [q["path"] for q in qt_list]
+                att_display = ", ".join(att_names) if att_names else "-"
 
                 subject, body = "", ""
                 if status == "Ready":
-                    subject, body = self.build_email_content(acc_type, contact, sales, qt_num, month_year)
+                    subject, body = self.build_email_content(acc_type, contact, qt_num, month_year)
                     ready_count += 1
 
                 record = {
@@ -379,8 +427,8 @@ class BillingEmailAutomatorApp:
                     "contact": contact,
                     "email": email,
                     "sales": sales,
-                    "attachment": att_name,
-                    "attachment_path": att_path,
+                    "attachment": att_display,
+                    "attachment_paths": att_paths,
                     "usage_attachment": usage_name,
                     "usage_attachment_path": usage_path,
                     "status": status,
@@ -389,7 +437,7 @@ class BillingEmailAutomatorApp:
                 }
                 self.matched_records.append(record)
                 self.tree.insert("", "end", values=(
-                    bbap, qt_num, month_year, contact, email, sales, att_name, usage_name, status
+                    bbap, qt_num, month_year, contact, email, sales, att_display, usage_name, status
                 ))
 
             self.log(f"Matching Complete: {ready_count} of {len(bbap_items)} records are ready to process.")
@@ -411,13 +459,14 @@ class BillingEmailAutomatorApp:
 
         win = tk.Toplevel(self.root)
         win.title(f"Email Preview - {rec['bbap']} ({rec['qt_num']})")
-        win.geometry("680x460")
+        win.geometry("720x500")
 
+        qt_paths_display = "\n  - ".join(rec["attachment_paths"]) if rec.get("attachment_paths") else "None"
         usage_display = rec["usage_attachment_path"] if rec.get("usage_attachment_path") else "None"
         info_text = (
             f"To: {rec['email']}\n"
             f"Subject: {rec['subject']}\n"
-            f"QT Attachment: {rec['attachment_path']}\n"
+            f"QT Attachments:\n  - {qt_paths_display}\n"
             f"Usage Attachment: {usage_display}"
         )
         ttk.Label(win, text=info_text, justify="left", padding=10).pack(fill="x")
@@ -450,17 +499,22 @@ class BillingEmailAutomatorApp:
         for rec in ready_items:
             try:
                 mail = outlook.CreateItem(0)
-                # 数据库中部分邮箱用 '/' 分隔多个地址（如 Prepaid 表），替换为 Outlook 识别的 ';'
                 to_addr = rec["email"].replace("/", ";")
                 mail.To = to_addr
                 mail.Subject = rec["subject"]
                 mail.Body = rec["body"]
-                if rec["attachment_path"] and os.path.exists(rec["attachment_path"]):
-                    mail.Attachments.Add(rec["attachment_path"])
+
+                attached_list = []
+                for qpath in rec.get("attachment_paths", []):
+                    if qpath and os.path.exists(qpath):
+                        mail.Attachments.Add(qpath)
+                        attached_list.append(os.path.basename(qpath))
+
                 if rec.get("usage_attachment_path") and os.path.exists(rec["usage_attachment_path"]):
                     mail.Attachments.Add(rec["usage_attachment_path"])
+                    attached_list.append(rec["usage_attachment"])
 
-                att_summary = f"{rec['attachment']}" + (f", {rec['usage_attachment']}" if rec.get("usage_attachment") and rec["usage_attachment"] != "-" else "")
+                att_summary = ", ".join(attached_list) if attached_list else "None"
                 if mode == "send":
                     mail.Send()
                     self.log(f"[Sent] {rec['bbap']} -> {to_addr} | Attachments: {att_summary}")
